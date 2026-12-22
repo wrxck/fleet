@@ -46,6 +46,11 @@ function runRestic(app: string, args: string[], timeoutMs = 60_000): { stdout: s
   return { stdout: r.stdout, stderr: r.stderr, ok: r.ok };
 }
 
+// a killed run leaves its lock behind; restic removes only a lock whose owner is gone
+function removeStaleLocks(app: string): void {
+  runRestic(app, ['unlock'], 60_000);
+}
+
 export function initRepo(app: string): void {
   // if it already exists, snapshots --no-lock succeeds; only init when it doesn't.
   const probe = runRestic(app, ['snapshots', '--no-lock', '--quiet'], 15_000);
@@ -98,6 +103,7 @@ export function snapshot(app: string, opts: BackupOptions, timeoutMs = 30 * 60_0
   }
   args.push('--json');
 
+  removeStaleLocks(app);
   let r;
   if (opts.stdinCommand) {
     // stream via bash — kernel pipes between the dump cmd and restic, so
@@ -268,7 +274,9 @@ export function prune(app: string, retention: Retention): void {
   if (args.length === 2) {
     throw new ResticError('retention is empty — refusing to forget all snapshots');
   }
-  const r = runRestic(app, args, 5 * 60_000);
+  removeStaleLocks(app);
+  // a prune repacks data, so a large repository needs far longer than a snapshot listing
+  const r = runRestic(app, args, 60 * 60_000);
   if (!r.ok) throw new ResticError(`restic forget failed: ${r.stderr}`);
 }
 
