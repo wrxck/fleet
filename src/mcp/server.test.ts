@@ -280,6 +280,53 @@ describe('fleet_deploy surfaces the real reason', () => {
       vi.mocked(preflight.formatPreflightFailures).mockReturnValue([]);
     }
   });
+
+  it('tells the caller when the build did not refresh the base image', async () => {
+    const registry = await import('../core/registry.js');
+    vi.mocked(registry.findApp).mockReturnValue({
+      name: 'demo', serviceName: 'demo', composePath: '/srv/demo', composeFile: null,
+      containers: ['demo'],
+    } as unknown as ReturnType<typeof registry.findApp>);
+
+    const docker = await import('../core/docker.js');
+    vi.mocked(docker.composeBuildResult).mockReturnValue({
+      ok: true, warning: 'Base image not refreshed: the registry is unreachable.',
+    });
+
+    const getuid = process.getuid;
+    process.getuid = () => 0;
+    try {
+      const result = await capturedHandlers.get('fleet_deploy')!({ app: 'demo' }) as {
+        isError?: boolean; content: Array<{ text: string }>;
+      };
+      expect(result.isError).toBeFalsy();
+      expect(result.content[0].text).toMatch(/^Deployed demo/);
+      expect(result.content[0].text).toContain('Base image not refreshed: the registry is unreachable.');
+    } finally {
+      process.getuid = getuid;
+      vi.mocked(docker.composeBuildResult).mockReturnValue({ ok: true });
+    }
+  });
+
+  it('returns the plain deploy message when the build refreshed the base image', async () => {
+    const registry = await import('../core/registry.js');
+    vi.mocked(registry.findApp).mockReturnValue({
+      name: 'demo', serviceName: 'demo', composePath: '/srv/demo', composeFile: null,
+      containers: ['demo'],
+    } as unknown as ReturnType<typeof registry.findApp>);
+
+    const getuid = process.getuid;
+    process.getuid = () => 0;
+    try {
+      const result = await capturedHandlers.get('fleet_deploy')!({ app: 'demo' }) as {
+        isError?: boolean; content: Array<{ text: string }>;
+      };
+      expect(result.isError).toBeFalsy();
+      expect(result.content[0].text).toBe('Deployed demo');
+    } finally {
+      process.getuid = getuid;
+    }
+  });
 });
 
 describe('fleet_onboard and fleet_service_install handlers', () => {

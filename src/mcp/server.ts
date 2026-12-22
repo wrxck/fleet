@@ -278,7 +278,7 @@ export function buildFleetServer(opts: { guard?: Guard } = {}): McpServer {
       if (!build.ok) return fail(`Build failed for ${entry.name}: ${build.error}`);
       const restart = restartServiceResult(entry.serviceName);
       if (!restart.ok) return fail(`Deploy failed for ${entry.name}: ${restart.error}`);
-      return text(`Deployed ${entry.name}`);
+      return text(build.warning ? `Deployed ${entry.name}\nWarning: ${build.warning}` : `Deployed ${entry.name}`);
     }
   );
 

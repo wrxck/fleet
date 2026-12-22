@@ -24,6 +24,7 @@ export const bootStartCommand = defineCommand({
       switch (result.kind) {
         case 'refreshed':
           ctx.log({ level: 'info', message: `refreshed ${app.name} head=${result.head} built=${result.built}` });
+          if (result.warning) ctx.log({ level: 'warn', message: `${app.name} ${result.warning}` });
           break;
         case 'no-change':
           ctx.log({ level: 'info', message: `no-change ${app.name} head=${result.head}` });
