@@ -115,4 +115,90 @@ services:
       expect(mockFetch).not.toHaveBeenCalled();
     });
   });
+
+  describe('collect, choice of the proposed tag', () => {
+    function hubTags(names: string[]) {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ results: names.map(name => ({ name })) }),
+      });
+    }
+
+    async function proposalFor(from: string, tags: string[]): Promise<string | undefined> {
+      writeFileSync(join(tmpDir, 'Dockerfile'), `FROM ${from}`);
+      hubTags(tags);
+      const findings = await collector.collect(makeApp(tmpDir));
+      expect(findings.length).toBeLessThanOrEqual(1);
+      return findings[0]?.latestVersion;
+    }
+
+    // tag names as docker hub listed them for node, where a prerelease has no plain -slim tag
+    const NODE_SLIM_TAGS = [
+      '27.0.0-alpha.0.4.0-trixie-slim', '27.0.0-alpha.0.4.0-bookworm-slim',
+      '26.15.1-trixie-slim', '26.15.1-slim', '26.15.1-bookworm-slim',
+      '26.15-trixie-slim', '26.15-slim', '26.15-bookworm-slim',
+      '26-trixie-slim', '26-slim', '26-bookworm-slim',
+      '24.24.0-trixie-slim', '24.24.0-slim', '24.24.0-bookworm-slim',
+    ];
+    const NODE_PLAIN_TAGS = [
+      'latest', 'current', '27.0.0-alpha.0.4.0-trixie', '27.0.0-alpha.0.4.0-bookworm',
+      '26.15.1-trixie', '26.15.1-bookworm', '26.15.1', '26.15-trixie', '26.15', '26',
+      '24.24.0-trixie', '24.24.0-bookworm', '24.24.0', 'trixie-slim', 'slim',
+    ];
+
+    const PRERELEASE_MARKERS = [
+      '-alpha', '-alpha1', '-alpha.1', '-alpha.0.4.0',
+      '-beta', '-beta2', '-beta.2',
+      '-rc', '-rc1', '-rc.1',
+      '-nightly', '-nightly20261201',
+      '-canary', '-canary.3',
+      '-next', '-next.4',
+      '-dev', '-dev.5',
+    ];
+
+    it('proposes nothing for the newest stable -slim tag when only a prerelease is newer', async () => {
+      expect(await proposalFor('node:26.15.1-slim', NODE_SLIM_TAGS)).toBeUndefined();
+    });
+
+    it('proposes nothing for the newest stable plain tag when only a prerelease is newer', async () => {
+      expect(await proposalFor('node:26.15.1', NODE_PLAIN_TAGS)).toBeUndefined();
+    });
+
+    it.each(PRERELEASE_MARKERS)('does not propose a %s tag for a stable tag with a variant', async (marker) => {
+      expect(await proposalFor('node:26.15.1-slim', [`27.0.0${marker}-slim`, '26.15.1-slim'])).toBeUndefined();
+    });
+
+    it.each(PRERELEASE_MARKERS)('does not propose a %s tag for a stable plain tag', async (marker) => {
+      expect(await proposalFor('node:26.15.1', [`27.0.0${marker}`, '26.15.1'])).toBeUndefined();
+    });
+
+    it('does not propose a prerelease for a stable tag that starts with v', async () => {
+      expect(await proposalFor('traefik:v3.1.0', ['v3.3.0-rc1', 'v3.2.0', 'v3.1.0'])).toBe('v3.2.0');
+    });
+
+    it('proposes the newest stable tag of the same variant, and skips a newer prerelease', async () => {
+      const tags = [
+        '28.0.0-alpha.0.1.0-trixie-slim', '28.0.0-alpha.0.1.0-bookworm-slim',
+        '27.1.0-trixie-slim', '27.1.0-bookworm-slim', '27.1.0-slim',
+        '27.1.0-alpine', '27.1.0-bookworm', '27.1.0',
+        '26.15.1-slim',
+      ];
+      expect(await proposalFor('node:26.15.1-slim', tags)).toBe('27.1.0-slim');
+    });
+
+    it('proposes a plain tag for a plain tag, not a variant of the newer version', async () => {
+      const tags = ['27.1.0-trixie', '27.1.0-slim', '27.1.0-alpine', '27.1.0', '26.15.1'];
+      expect(await proposalFor('node:26.15.1', tags)).toBe('27.1.0');
+    });
+
+    it('keeps the -alpine variant, not the plain tag and not a pinned alpine release', async () => {
+      const tags = ['27.1.0', '27.1.0-slim', '27.1.0-alpine3.23', '27.1.0-alpine', '26.15.1-alpine'];
+      expect(await proposalFor('node:26.15.1-alpine', tags)).toBe('27.1.0-alpine');
+    });
+
+    it('proposes nothing when the newer version has no tag of the same variant', async () => {
+      const tags = ['27.1.0', '27.1.0-alpine', '27.1.0-bookworm', '27.1.0-bookworm-slim', '26.15.1-slim'];
+      expect(await proposalFor('node:26.15.1-slim', tags)).toBeUndefined();
+    });
+  });
 });
