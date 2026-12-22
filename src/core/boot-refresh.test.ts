@@ -140,26 +140,32 @@ describe('buildIfStale', () => {
   it('no-op when HEAD matches lastBuiltCommit', () => {
     const r = buildIfStale(app({ lastBuiltCommit: 'abc' }), 'abc');
     expect(r).toEqual({ ok: true, built: false });
-    expect(docker.composeBuild).not.toHaveBeenCalled();
+    expect(docker.composeBuildResult).not.toHaveBeenCalled();
   });
 
   it('builds when HEAD differs from lastBuiltCommit', () => {
-    vi.mocked(docker.composeBuild).mockReturnValue(true);
+    vi.mocked(docker.composeBuildResult).mockReturnValue({ ok: true });
     const r = buildIfStale(app({ lastBuiltCommit: 'old' }), 'new');
     expect(r).toEqual({ ok: true, built: true });
-    expect(docker.composeBuild).toHaveBeenCalledWith('/tmp/x', null, 'x');
+    expect(docker.composeBuildResult).toHaveBeenCalledWith('/tmp/x', null, 'x');
   });
 
   it('builds when lastBuiltCommit is undefined', () => {
-    vi.mocked(docker.composeBuild).mockReturnValue(true);
+    vi.mocked(docker.composeBuildResult).mockReturnValue({ ok: true });
     const r = buildIfStale(app({ lastBuiltCommit: undefined }), 'head');
     expect(r).toEqual({ ok: true, built: true });
   });
 
-  it('returns build-failed when composeBuild returns false', () => {
-    vi.mocked(docker.composeBuild).mockReturnValue(false);
+  it('returns build-failed when the build fails', () => {
+    vi.mocked(docker.composeBuildResult).mockReturnValue({ ok: false, error: 'build broke' });
     const r = buildIfStale(app({ lastBuiltCommit: 'old' }), 'new');
     expect(r).toEqual({ ok: false, reason: 'build-failed' });
+  });
+
+  it('passes on the warning when the build did not refresh the base image', () => {
+    vi.mocked(docker.composeBuildResult).mockReturnValue({ ok: true, warning: 'Base image not refreshed: no network.' });
+    const r = buildIfStale(app({ lastBuiltCommit: 'old' }), 'new');
+    expect(r).toEqual({ ok: true, built: true, warning: 'Base image not refreshed: no network.' });
   });
 });
 
@@ -347,13 +353,32 @@ describe('refresh', () => {
       .mockReturnValueOnce({ ok: true, stdout: 'new', stderr: '', exitCode: 0 })  // origin/main
       .mockReturnValueOnce({ ok: true, stdout: '', stderr: '', exitCode: 0 })     // merge --ff-only
       .mockReturnValueOnce({ ok: true, stdout: 'new', stderr: '', exitCode: 0 }); // HEAD after
-    vi.mocked(docker.composeBuild).mockReturnValue(true);
+    vi.mocked(docker.composeBuildResult).mockReturnValue({ ok: true });
     vi.mocked(registry.load).mockReturnValue({
       version: 1, apps: [app({ name: 'target' })],
       infrastructure: { databases: { serviceName: 'docker-databases', composePath: '' }, nginx: { configPath: '/etc/nginx' } },
     });
     const r = await refresh(app({ name: 'target', lastBuiltCommit: 'old' }));
     expect(r).toEqual({ kind: 'refreshed', head: 'new', built: true });
+  });
+
+  it('carries the build warning on a refreshed result', async () => {
+    vi.spyOn(fs, 'existsSync').mockReturnValue(false);
+    vi.mocked(git.isGitRepo).mockReturnValue(true);
+    vi.mocked(git.getGitStatus).mockReturnValue(status({ branch: 'main' }));
+    vi.mocked(exec.execSafe)
+      .mockReturnValueOnce({ ok: true, stdout: '', stderr: '', exitCode: 0 })     // fetch
+      .mockReturnValueOnce({ ok: true, stdout: 'old', stderr: '', exitCode: 0 })  // HEAD
+      .mockReturnValueOnce({ ok: true, stdout: 'new', stderr: '', exitCode: 0 })  // origin/main
+      .mockReturnValueOnce({ ok: true, stdout: '', stderr: '', exitCode: 0 })     // merge --ff-only
+      .mockReturnValueOnce({ ok: true, stdout: 'new', stderr: '', exitCode: 0 }); // HEAD after
+    vi.mocked(docker.composeBuildResult).mockReturnValue({ ok: true, warning: 'Base image not refreshed: no network.' });
+    vi.mocked(registry.load).mockReturnValue({
+      version: 1, apps: [app({ name: 'target' })],
+      infrastructure: { databases: { serviceName: 'docker-databases', composePath: '' }, nginx: { configPath: '/etc/nginx' } },
+    });
+    const r = await refresh(app({ name: 'target', lastBuiltCommit: 'old' }));
+    expect(r).toEqual({ kind: 'refreshed', head: 'new', built: true, warning: 'Base image not refreshed: no network.' });
   });
 
   it('returns failed-safe when build fails', async () => {
@@ -366,7 +391,7 @@ describe('refresh', () => {
       .mockReturnValueOnce({ ok: true, stdout: 'new', stderr: '', exitCode: 0 })
       .mockReturnValueOnce({ ok: true, stdout: '', stderr: '', exitCode: 0 })
       .mockReturnValueOnce({ ok: true, stdout: 'new', stderr: '', exitCode: 0 });
-    vi.mocked(docker.composeBuild).mockReturnValue(false);
+    vi.mocked(docker.composeBuildResult).mockReturnValue({ ok: false, error: 'build broke' });
     const r = await refresh(app({ lastBuiltCommit: 'old' }));
     expect(r.kind).toBe('failed-safe');
     if (r.kind === 'failed-safe') expect(r.step).toBe('build');

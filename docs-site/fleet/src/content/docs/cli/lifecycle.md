@@ -64,7 +64,7 @@ Would build and deploy myapp
 ### What deploy does
 
 1. If the argument is an app name, looks it up in the registry; if it is a directory path that is not yet registered, runs `fleet add <dir>` first
-2. Runs `docker compose build` in the compose directory
+2. Runs `docker compose build --pull` in the compose directory, so the build uses the current base image. If that build fails for a reason other than a failed Dockerfile step, deploy builds again without `--pull` and prints a warning that the base image was not refreshed
 3. If the systemd service is already active, restarts it; otherwise starts it
 
 ### Related
