@@ -5,7 +5,7 @@ vi.mock('../exec.js', () => ({ execSafe: vi.fn() }));
 import { execSafe } from '../exec';
 import type { ExecResult } from '../exec';
 
-import { prune, snapshot } from './repo';
+import { listSnapshots, prune, snapshot, stats } from './repo';
 
 const mockExec = vi.mocked(execSafe);
 
@@ -32,7 +32,7 @@ function fakeRestic(repo: FakeRepo): void {
       if (command.includes('--remove-all') || repo.lock === 'stale') repo.lock = 'none';
       return result(true);
     }
-    if (repo.lock !== 'none') return result(false, { stderr: LOCKED });
+    if (repo.lock !== 'none' && !command.includes('--no-lock')) return result(false, { stderr: LOCKED });
     if (sub === 'forget' && (opts?.timeout ?? 0) < repo.forgetNeedsMs) {
       repo.lock = 'stale';
       return result(false, { stderr: 'spawnSync restic ETIMEDOUT' });
@@ -40,6 +40,13 @@ function fakeRestic(repo: FakeRepo): void {
     if (sub === 'backup') {
       const summary = { message_type: 'summary', snapshot_id: '19a1e898c0ffee', data_added: 2048 };
       return result(true, { stdout: JSON.stringify(summary) });
+    }
+    if (sub === 'snapshots') {
+      const listed = [{ id: '19a1e898c0ffee', short_id: '19a1e898', time: '2026-12-21T22:09:28Z', hostname: 'ubuntu', paths: ['/srv/data'] }];
+      return result(true, { stdout: JSON.stringify(listed) });
+    }
+    if (sub === 'stats') {
+      return result(true, { stdout: JSON.stringify({ total_size: 4096, total_file_count: 3, snapshots_count: 1 }) });
     }
     return result(true);
   });
@@ -76,6 +83,16 @@ describe('backup/repo locks', () => {
   it('does not break the lock of a live process', () => {
     repo.lock = 'live';
     expect(() => prune('lock-test', { daily: 7 })).toThrow(/already locked exclusively by PID 2859442/);
+  });
+
+  it('lists the snapshots while another process holds the lock', () => {
+    repo.lock = 'live';
+    expect(listSnapshots('lock-test').map(s => s.shortId)).toEqual(['19a1e898']);
+  });
+
+  it('reads the repository size while another process holds the lock', () => {
+    repo.lock = 'live';
+    expect(stats('lock-test')).toEqual({ totalSize: 4096, totalFileCount: 3, snapshotCount: 1 });
   });
 
   it('lets restic forget run for 20 minutes', () => {

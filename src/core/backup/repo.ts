@@ -153,7 +153,8 @@ export function snapshot(app: string, opts: BackupOptions, timeoutMs = 30 * 60_0
 }
 
 export function listSnapshots(app: string): SnapshotInfo[] {
-  const r = runRestic(app, ['snapshots', '--json'], 15_000);
+  // a read that is killed must not leave a lock that blocks the next prune
+  const r = runRestic(app, ['snapshots', '--json', '--no-lock'], 15_000);
   if (!r.ok) {
     if (r.stderr.includes('does not exist')) return [];
     throw new ResticError(`restic snapshots failed: ${r.stderr}`);
@@ -286,7 +287,7 @@ export function check(app: string): boolean {
 }
 
 export function stats(app: string): RepoStats | null {
-  const r = runRestic(app, ['stats', 'latest', '--json'], 15_000);
+  const r = runRestic(app, ['stats', 'latest', '--json', '--no-lock'], 15_000);
   if (!r.ok || !r.stdout) return null;
   try {
     const obj = JSON.parse(r.stdout);
