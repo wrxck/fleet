@@ -145,7 +145,7 @@ Run health checks for one or all apps.
 
 ### `fleet_deploy` *(destructive)*
 
-Build and restart an app (runs `docker compose build` then restarts the systemd service).
+Build and restart an app (runs `docker compose build --pull` then restarts the systemd service). The result has a `Warning:` line when the build could not refresh the base image and used the copy on the host.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|

@@ -88,4 +88,27 @@ describe('boot-start CommandDef', () => {
     await bootStartCommand.run({ app: 'web' }, ctx);
     expect(log).toHaveBeenCalledWith(expect.objectContaining({ level: 'info' }));
   });
+
+  it('logs a build warning at warn level and still starts the app', async () => {
+    vi.mocked(load).mockReturnValue({} as never);
+    vi.mocked(findApp).mockReturnValue({ name: 'web', composePath: '/srv/web', composeFile: null } as never);
+    vi.mocked(refresh).mockResolvedValue({
+      kind: 'refreshed', head: 'abc', built: true, warning: 'Base image not refreshed: no network.',
+    } as never);
+    vi.mocked(composeUp).mockReturnValue(true);
+    const { ctx, log } = spyContext();
+    const result = await bootStartCommand.run({ app: 'web' }, ctx);
+    expect(result.ok).toBeTruthy();
+    expect(log).toHaveBeenCalledWith({ level: 'warn', message: 'web Base image not refreshed: no network.' });
+  });
+
+  it('logs no warning for a refreshed result without one', async () => {
+    vi.mocked(load).mockReturnValue({} as never);
+    vi.mocked(findApp).mockReturnValue({ name: 'web', composePath: '/srv/web', composeFile: null } as never);
+    vi.mocked(refresh).mockResolvedValue({ kind: 'refreshed', head: 'abc', built: true } as never);
+    vi.mocked(composeUp).mockReturnValue(true);
+    const { ctx, log } = spyContext();
+    await bootStartCommand.run({ app: 'web' }, ctx);
+    expect(log).not.toHaveBeenCalledWith(expect.objectContaining({ level: 'warn' }));
+  });
 });

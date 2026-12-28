@@ -1,11 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('./exec.js', () => ({
   execSafe: vi.fn(),
 }));
 
 import { execSafe } from './exec';
-import { listContainers, inspectContainer, getContainerLogs, getContainersByCompose, composeBuild } from './docker';
+import { listContainers, inspectContainer, getContainerLogs, getContainersByCompose, composeBuild, composeBuildResult } from './docker';
 
 const mockedExec = vi.mocked(execSafe);
 
@@ -248,5 +248,173 @@ describe('composeBuild previous-image tagging', () => {
 
     const result = composeBuild('/tmp/sample', null, 'sample-app');
     expect(result).toBe(true);
+  });
+});
+
+// compose v5 sends the step log to stdout, so stderr ends with the one line that names the cause
+function buildStderr(cause: string): string {
+  return ` Image sample-app:latest Building \nDockerfile:1\n\n--------------------\n\n${cause}`;
+}
+
+const LOCAL_ONLY_BASE = buildStderr(
+  'failed to solve: local-only-base:latest: failed to resolve source metadata for docker.io/library/local-only-base:latest: ' +
+  'pull access denied, repository does not exist or may require authorization: server message: insufficient_scope: authorization failed',
+);
+const REGISTRY_UNREACHABLE = buildStderr(
+  'failed to solve: node:26-slim: failed to resolve source metadata for docker.io/library/node:26-slim: failed to do request: ' +
+  'Head "https://registry-1.docker.io/v2/library/node/manifests/26-slim": dial tcp: lookup registry-1.docker.io: no such host',
+);
+const RATE_LIMITED = buildStderr(
+  'failed to solve: node:26-slim: failed to resolve source metadata for docker.io/library/node:26-slim: unexpected status from HEAD request to ' +
+  'https://registry-1.docker.io/v2/library/node/manifests/26-slim: 429 Too Many Requests',
+);
+const STEP_FAILED = buildStderr(
+  'failed to solve: process "/bin/sh -c npm run build" did not complete successfully: exit code: 1',
+);
+const STEP_FAILED_CLASSIC = "The command '/bin/sh -c npm run build' returned a non-zero code: 1";
+
+function buildFailure(stderr: string) {
+  return { stdout: '', stderr, exitCode: 1, ok: false };
+}
+
+function buildCalls() {
+  return mockedExec.mock.calls.filter(call => call[1].includes('build'));
+}
+
+describe('composeBuildResult base image refresh', () => {
+  // clearAllMocks keeps queued return values, and a build that stops early leaves one behind
+  beforeEach(() => {
+    mockedExec.mockReset();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('asks docker for the current base image', () => {
+    mockedExec
+      .mockReturnValueOnce(makeExecResult('', false))                 // compose config --images (fails, so no retag)
+      .mockReturnValueOnce(makeExecResult(''));                       // docker compose build --pull
+
+    const result = composeBuildResult('/tmp/sample', null);
+
+    expect(result).toEqual({ ok: true });
+    expect(buildCalls()).toHaveLength(1);
+    expect(buildCalls()[0][1]).toEqual(['compose', 'build', '--pull']);
+  });
+
+  it('keeps the compose file flag before the build command', () => {
+    mockedExec
+      .mockReturnValueOnce(makeExecResult('', false))                 // compose config --images
+      .mockReturnValueOnce(makeExecResult(''));                       // docker compose build --pull
+
+    composeBuildResult('/tmp/sample', 'docker-compose.prod.yml');
+
+    expect(buildCalls()[0][1]).toEqual(['compose', '-f', 'docker-compose.prod.yml', 'build', '--pull']);
+  });
+
+  it.each([
+    ['the base image exists only on this host', LOCAL_ONLY_BASE, 'pull access denied'],
+    ['the registry is unreachable', REGISTRY_UNREACHABLE, 'no such host'],
+    ['the registry limits the pull rate', RATE_LIMITED, '429 Too Many Requests'],
+  ])('builds from the local base image when %s', (_case, stderr, cause) => {
+    mockedExec
+      .mockReturnValueOnce(makeExecResult('', false))                 // compose config --images
+      .mockReturnValueOnce(buildFailure(stderr))                      // docker compose build --pull
+      .mockReturnValueOnce(makeExecResult(''));                       // docker compose build
+
+    const result = composeBuildResult('/tmp/sample', null);
+
+    expect(result.ok).toBe(true);
+    expect(result.error).toBeUndefined();
+    expect(result.warning).toMatch(/base image not refreshed/i);
+    expect(result.warning).toContain(cause);
+    expect(buildCalls()).toHaveLength(2);
+    expect(buildCalls()[1][1]).toEqual(['compose', 'build']);
+  });
+
+  it('stays a successful build for the boolean caller when it falls back', () => {
+    mockedExec
+      .mockReturnValueOnce(makeExecResult('', false))                 // compose config --images
+      .mockReturnValueOnce(buildFailure(LOCAL_ONLY_BASE))             // docker compose build --pull
+      .mockReturnValueOnce(makeExecResult(''));                       // docker compose build
+
+    expect(composeBuild('/tmp/sample', null)).toBe(true);
+  });
+
+  it.each([
+    ['buildkit', STEP_FAILED],
+    ['the classic builder', STEP_FAILED_CLASSIC],
+  ])('reports a failed build step from %s and does not build again', (_builder, stderr) => {
+    mockedExec
+      .mockReturnValueOnce(makeExecResult('', false))                 // compose config --images
+      .mockReturnValueOnce(buildFailure(stderr));                     // docker compose build --pull
+
+    const result = composeBuildResult('/tmp/sample', null);
+
+    expect(result).toEqual({ ok: false, error: stderr });
+    expect(buildCalls()).toHaveLength(1);
+  });
+
+  it('reports the failure of the local build when that build fails too', () => {
+    mockedExec
+      .mockReturnValueOnce(makeExecResult('', false))                 // compose config --images
+      .mockReturnValueOnce(buildFailure(REGISTRY_UNREACHABLE))        // docker compose build --pull
+      .mockReturnValueOnce(buildFailure(STEP_FAILED));                // docker compose build
+
+    const result = composeBuildResult('/tmp/sample', null);
+
+    expect(result).toEqual({ ok: false, error: STEP_FAILED });
+    expect(result.warning).toBeUndefined();
+  });
+
+  it('gives the local build only the time that the first build left', () => {
+    vi.useFakeTimers();
+    mockedExec
+      .mockReturnValueOnce(makeExecResult('', false))                 // compose config --images
+      .mockImplementationOnce(() => {                                 // docker compose build --pull
+        vi.advanceTimersByTime(100_000);
+        return buildFailure(REGISTRY_UNREACHABLE);
+      })
+      .mockReturnValueOnce(makeExecResult(''));                       // docker compose build
+
+    const result = composeBuildResult('/tmp/sample', null);
+
+    expect(result.ok).toBe(true);
+    expect(buildCalls()[0][2]).toMatchObject({ timeout: 300_000 });
+    expect(buildCalls()[1][2]).toMatchObject({ timeout: 200_000 });
+  });
+
+  it('does not build again when the first build used all the time', () => {
+    vi.useFakeTimers();
+    mockedExec
+      .mockReturnValueOnce(makeExecResult('', false))                 // compose config --images
+      .mockImplementationOnce(() => {                                 // docker compose build --pull
+        vi.advanceTimersByTime(300_000);
+        return buildFailure('spawnSync docker ETIMEDOUT');
+      });
+
+    const result = composeBuildResult('/tmp/sample', null);
+
+    expect(result).toEqual({ ok: false, error: 'spawnSync docker ETIMEDOUT' });
+    expect(buildCalls()).toHaveLength(1);
+  });
+
+  it('tags the previous image once when it builds twice', () => {
+    mockedExec
+      .mockReturnValueOnce(makeExecResult('sample-app:latest'))       // compose config --images
+      .mockReturnValueOnce(makeExecResult(''))                        // docker image inspect (ok)
+      .mockReturnValueOnce(makeExecResult(''))                        // docker tag
+      .mockReturnValueOnce(buildFailure(LOCAL_ONLY_BASE))             // docker compose build --pull
+      .mockReturnValueOnce(makeExecResult(''));                       // docker compose build
+
+    const result = composeBuildResult('/tmp/sample', null);
+
+    expect(result.ok).toBe(true);
+    const tagCalls = mockedExec.mock.calls.filter(call => call[1][0] === 'tag');
+    expect(tagCalls).toHaveLength(1);
+    expect(tagCalls[0][1]).toEqual(['tag', 'sample-app:latest', 'sample-app:fleet-previous']);
+    expect(mockedExec.mock.calls.findIndex(call => call[1][0] === 'tag'))
+      .toBeLessThan(mockedExec.mock.calls.findIndex(call => call[1].includes('build')));
   });
 });

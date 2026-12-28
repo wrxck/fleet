@@ -12,7 +12,7 @@ vi.mock('../core/registry.js', () => ({
 }));
 
 vi.mock('../core/docker.js', () => ({
-  composeBuild: vi.fn(),
+  composeBuildResult: vi.fn(),
   composeUp: vi.fn(),
   composeDown: vi.fn(),
 }));
@@ -60,8 +60,9 @@ vi.mock('../core/deploy-preflight.js', () => ({
 import { existsSync } from 'node:fs';
 import { deployCommand } from './deploy';
 import { load, save, findApp } from '../core/registry';
-import { composeBuild } from '../core/docker';
+import { composeBuildResult } from '../core/docker';
 import { startService, restartService, getServiceStatus } from '../core/systemd';
+import { warn } from '../ui/output';
 import { addCommand } from './add';
 import { execSafe, execGit } from '../core/exec';
 import { getProjectRoot } from '../core/git';
@@ -71,7 +72,8 @@ import { preflightDeploy, formatPreflightFailures } from '../core/deploy-preflig
 const mockExistsSync = vi.mocked(existsSync);
 const mockLoad = vi.mocked(load);
 const mockFindApp = vi.mocked(findApp);
-const mockComposeBuild = vi.mocked(composeBuild);
+const mockComposeBuild = vi.mocked(composeBuildResult);
+const mockWarn = vi.mocked(warn);
 const mockStartService = vi.mocked(startService);
 const mockRestartService = vi.mocked(restartService);
 const mockGetServiceStatus = vi.mocked(getServiceStatus);
@@ -116,7 +118,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockExistsSync.mockReturnValue(true);
   mockLoad.mockReturnValue(makeRegistry());
-  mockComposeBuild.mockReturnValue(true);
+  mockComposeBuild.mockReturnValue({ ok: true });
   mockStartService.mockReturnValue(true);
   mockRestartService.mockReturnValue(true);
   mockGetServiceStatus.mockReturnValue({ state: 'inactive', active: false });
@@ -173,7 +175,7 @@ describe('deployCommand — dry run', () => {
 
 describe('deployCommand — build and start', () => {
   it('exits when build fails', async () => {
-    mockComposeBuild.mockReturnValue(false);
+    mockComposeBuild.mockReturnValue({ ok: false, error: 'build broke' });
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit'); });
     await expect(deployCommand(['/apps/myapp', '-y'])).rejects.toThrow('exit');
     exitSpy.mockRestore();
@@ -196,6 +198,18 @@ describe('deployCommand — build and start', () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit'); });
     await expect(deployCommand(['/apps/myapp', '-y'])).rejects.toThrow('exit');
     exitSpy.mockRestore();
+  });
+
+  it('warns and still deploys when the build did not refresh the base image', async () => {
+    mockComposeBuild.mockReturnValue({ ok: true, warning: 'Base image not refreshed: the registry is unreachable.' });
+    await deployCommand(['/apps/myapp', '-y']);
+    expect(mockWarn).toHaveBeenCalledWith('Base image not refreshed: the registry is unreachable.');
+    expect(mockStartService).toHaveBeenCalledWith('myapp');
+  });
+
+  it('does not warn when the build refreshed the base image', async () => {
+    await deployCommand(['/apps/myapp', '-y']);
+    expect(mockWarn).not.toHaveBeenCalled();
   });
 });
 
@@ -344,7 +358,7 @@ describe('deploy records lastBuiltCommit', () => {
   });
 
   it('does not record when build fails', async () => {
-    mockComposeBuild.mockReturnValue(false);
+    mockComposeBuild.mockReturnValue({ ok: false, error: 'build broke' });
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit'); });
     await expect(deployCommand(['/apps/myapp', '-y'])).rejects.toThrow('exit');
     expect(mockRecordBuiltCommit).not.toHaveBeenCalled();

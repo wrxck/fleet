@@ -12,6 +12,8 @@ export interface ImageRef {
   tag: string;
 }
 
+const VERSION = /^v?\d+(?:\.\d+)*/;
+
 export class DockerImageCollector implements Collector {
   type = 'docker-image' as const;
 
@@ -104,11 +106,12 @@ export class DockerImageCollector implements Collector {
       if (!res.ok) return null;
       const data = await res.json() as { results: Array<{ name: string }> };
 
-      const suffix = img.tag.replace(/^v?\d+(?:\.\d+)*/, '');
+      const suffix = img.tag.replace(VERSION, '');
       const semverTags = data.results
         .map(t => t.name)
         .filter(name => {
-          if (suffix && !name.endsWith(suffix)) return false;
+          // an exact match on the text after the version keeps the variant and leaves out every prerelease
+          if (name.replace(VERSION, '') !== suffix) return false;
           return /^v?\d+\.\d+/.test(name);
         })
         .sort((a, b) => {

@@ -1,6 +1,6 @@
 import { readFileSync, existsSync } from 'node:fs';
 
-import { execSafe } from './exec';
+import { execSafe, type ExecResult } from './exec';
 import { redactText, type RedactionConfig, type RedactionUserConfig } from './redaction';
 
 const SECRETS_BASE = '/run/fleet-secrets';
@@ -84,6 +84,25 @@ function imageExists(image: string): boolean {
   return execSafe('docker', ['image', 'inspect', image], { timeout: 10_000 }).ok;
 }
 
+export interface ComposeBuildResult {
+  ok: boolean;
+  error?: string;
+  warning?: string;
+}
+
+const BUILD_TIMEOUT_MS = 300_000;
+
+// a failed dockerfile step means the base image resolved, so it is a build error to report and not a pull failure
+const STEP_FAILED = /did not complete successfully|returned a non-zero code/;
+
+function buildFailure(result: ExecResult): ComposeBuildResult {
+  return { ok: false, error: result.stderr || `docker compose build failed (exit ${result.exitCode})` };
+}
+
+function lastLine(text: string): string {
+  return text.split('\n').map(line => line.trim()).filter(Boolean).pop() ?? '';
+}
+
 export function composeBuild(composePath: string, composeFile: string | null, appName?: string): boolean {
   return composeBuildResult(composePath, composeFile, appName).ok;
 }
@@ -93,7 +112,7 @@ export function composeBuild(composePath: string, composeFile: string | null, ap
  * to a human or through mcp need docker's stderr (the actual build error)
  * rather than a bare boolean.
  */
-export function composeBuildResult(composePath: string, composeFile: string | null, appName?: string): { ok: boolean; error?: string } {
+export function composeBuildResult(composePath: string, composeFile: string | null, appName?: string): ComposeBuildResult {
   const image = resolveImageName(composePath, composeFile);
   if (image && imageExists(image)) {
     const lastColon = image.lastIndexOf(':');
@@ -104,12 +123,29 @@ export function composeBuildResult(composePath: string, composeFile: string | nu
   }
   const args = ['compose', ...(composeFile ? ['-f', composeFile] : []), 'build'];
   const env = appName ? loadEnvFile(`${SECRETS_BASE}/${appName}/.env`) : {};
-  const result = execSafe('docker', args, {
+  const build = (flags: string[], timeout: number): ExecResult => execSafe('docker', [...args, ...flags], {
     cwd: composePath,
-    timeout: 300_000,
+    timeout,
     env: Object.keys(env).length > 0 ? env : undefined,
   });
-  return result.ok ? { ok: true } : { ok: false, error: result.stderr || `docker compose build failed (exit ${result.exitCode})` };
+
+  // without --pull docker builds on the base image already on the host and never fetches a patched one
+  const started = Date.now();
+  const pulled = build(['--pull'], BUILD_TIMEOUT_MS);
+  if (pulled.ok) return { ok: true };
+
+  // both builds share one limit so that a boot start stays inside the systemd start timeout
+  const remaining = BUILD_TIMEOUT_MS - (Date.now() - started);
+  if (STEP_FAILED.test(pulled.stderr) || remaining <= 0) return buildFailure(pulled);
+
+  // --pull has no fallback of its own for a base image that only this host has, or for a registry that is down
+  const local = build([], remaining);
+  if (!local.ok) return buildFailure(local);
+  return {
+    ok: true,
+    warning: 'Base image not refreshed: the build with --pull failed, so the image was built from the copy on this host. ' +
+      `Cause: ${lastLine(pulled.stderr) || `exit ${pulled.exitCode}`}`,
+  };
 }
 
 // --remove-orphans covers the one job the ExecStartPre teardown used to do:

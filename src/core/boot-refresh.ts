@@ -3,7 +3,7 @@ import { isGitRepo, getGitStatus } from './git';
 import { execGit } from './exec';
 import type { AppEntry } from './registry';
 import { withRegistry } from './registry';
-import { composeBuild } from './docker';
+import { composeBuildResult } from './docker';
 
 export type PreflightResult =
   | { ok: true; branch: string }
@@ -57,16 +57,16 @@ export function fastForward(projectRoot: string, branch: string): FastForwardRes
 }
 
 export type BuildResult =
-  | { ok: true; built: boolean }
+  | { ok: true; built: boolean; warning?: string }
   | { ok: false; reason: 'build-failed' };
 
 export function buildIfStale(app: AppEntry, currentHead: string): BuildResult {
   if (app.lastBuiltCommit && app.lastBuiltCommit === currentHead) {
     return { ok: true, built: false };
   }
-  const ok = composeBuild(app.composePath, app.composeFile, app.name);
-  if (!ok) return { ok: false, reason: 'build-failed' };
-  return { ok: true, built: true };
+  const build = composeBuildResult(app.composePath, app.composeFile, app.name);
+  if (!build.ok) return { ok: false, reason: 'build-failed' };
+  return build.warning ? { ok: true, built: true, warning: build.warning } : { ok: true, built: true };
 }
 
 export async function recordBuiltCommit(appName: string, commit: string): Promise<void> {
@@ -86,7 +86,7 @@ function killSwitchPath(): string {
 export const DEFAULT_WALL_CLOCK_MS = 900_000;
 
 export type RefreshResult =
-  | { kind: 'refreshed'; head: string; built: boolean }
+  | { kind: 'refreshed'; head: string; built: boolean; warning?: string }
   | { kind: 'no-change'; head: string }
   | { kind: 'skipped'; reason: string }
   | { kind: 'failed-safe'; step: string; detail: string };
@@ -106,7 +106,8 @@ async function doRefresh(app: AppEntry): Promise<RefreshResult> {
   if (!build.ok) return { kind: 'failed-safe', step: 'build', detail: build.reason };
   if (build.built) await recordBuiltCommit(app.name, ff.newHead);
   if (!ff.changed && !build.built) return { kind: 'no-change', head: ff.newHead };
-  return { kind: 'refreshed', head: ff.newHead, built: build.built };
+  const refreshed: RefreshResult = { kind: 'refreshed', head: ff.newHead, built: build.built };
+  return build.warning ? { ...refreshed, warning: build.warning } : refreshed;
 }
 
 function isKillSwitchActive(): boolean {

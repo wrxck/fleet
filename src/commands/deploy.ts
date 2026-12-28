@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 
 import { load, save, findApp } from '../core/registry';
 import { preflightDeploy, formatPreflightFailures } from '../core/deploy-preflight';
-import { composeBuild, composeUp, composeDown } from '../core/docker';
+import { composeBuildResult, composeUp, composeDown } from '../core/docker';
 import { startService, restartService, getServiceStatus } from '../core/systemd';
 import { FleetError } from '../core/errors';
 import { success, error, info, warn, heading } from '../ui/output';
@@ -79,11 +79,13 @@ export async function deployCommand(args: string[]): Promise<void> {
   }
 
   info(`Building ${app.name}...`);
-  if (!composeBuild(app.composePath, app.composeFile, app.name)) {
+  const build = composeBuildResult(app.composePath, app.composeFile, app.name);
+  if (!build.ok) {
     error('Build failed');
     process.exit(1);
   }
   success('Build complete');
+  if (build.warning) warn(build.warning);
 
   try {
     const root = getProjectRoot(app.composePath);
