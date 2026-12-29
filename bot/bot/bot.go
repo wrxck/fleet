@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -267,14 +269,14 @@ func (b *Bot) GetFileURL(fileID string) (string, error) {
 }
 
 // DownloadFile downloads a URL to a local file path.
-func (b *Bot) DownloadFile(url, destPath string) error {
-	resp, err := b.client.Get(url)
+func (b *Bot) DownloadFile(fileURL, destPath string) error {
+	resp, err := b.client.Get(fileURL)
 	if err != nil {
-		return err
+		return b.hideToken(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("download %s: status %d", url, resp.StatusCode)
+		return fmt.Errorf("download %s: status %d", b.withoutToken(fileURL), resp.StatusCode)
 	}
 	f, err := os.Create(destPath)
 	if err != nil {
@@ -285,22 +287,38 @@ func (b *Bot) DownloadFile(url, destPath string) error {
 	return err
 }
 
+func (b *Bot) withoutToken(s string) string {
+	if b.token == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, b.token, "<token>")
+}
+
+// hideToken removes the token from the url that net/http puts in its errors.
+func (b *Bot) hideToken(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		urlErr.URL = b.withoutToken(urlErr.URL)
+	}
+	return err
+}
+
 func (b *Bot) apiCall(ctx context.Context, method string, params map[string]interface{}) ([]byte, error) {
-	url := apiBase + b.token + "/" + method
+	endpoint := apiBase + b.token + "/" + method
 	payload, err := json.Marshal(params)
 	if err != nil {
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return nil, err
+		return nil, b.hideToken(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := b.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, b.hideToken(err)
 	}
 	defer resp.Body.Close()
 
