@@ -97,10 +97,16 @@ func Write(cfg *Config) error {
 	return nil
 }
 
-// Reload sends a reload signal to truewaf.
-func Reload() error {
+// reloadService is a var so tests never reload the live service: the tests
+// also run on hosts where truewaf serves real sites.
+var reloadService = func() error {
 	_, err := exec.Run(wafTimeout, "systemctl", "reload", "truewaf")
 	return err
+}
+
+// Reload sends a reload signal to truewaf.
+func Reload() error {
+	return reloadService()
 }
 
 // IsActive checks if truewaf service is running.
