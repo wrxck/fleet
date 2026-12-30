@@ -24,39 +24,7 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 
-	// Build command registry.
-	reg := command.NewRegistry()
-
-	helpCmd := &command.HelpCmd{}
-
-	reg.Register(&command.StatusCmd{})
-	reg.Register(&command.RestartCmd{})
-	reg.Register(&command.StartCmd{})
-	reg.Register(&command.StopCmd{})
-	reg.Register(&command.LogsCmd{})
-	reg.Register(&command.HealthCmd{})
-	reg.Register(&command.FreezeCmd{})
-	reg.Register(&command.UnfreezeCmd{})
-	reg.Register(&command.ShellCmd{})
-	reg.Register(&command.PingCmd{})
-	reg.Register(&command.UptimeCmd{})
-	reg.Register(&command.SSLCmd{})
-	reg.Register(&command.WAFCmd{})
-	reg.Register(&command.AlertsCmd{})
-	reg.Register(&command.CleanupCmd{})
-	reg.Register(&command.DigestCmd{})
-	reg.Register(&command.ClaudeCmd{})
-	reg.Register(&command.SecretsCmd{})
-	reg.Register(&command.GitCmd{})
-	reg.Register(&command.NginxCmd{})
-	reg.Register(&command.SysCmd{})
-	reg.Register(&command.ApproveCmd{})
-	reg.Register(&command.RejectCmd{})
-	reg.Register(&command.GuardCmd{})
-	reg.Register(&command.DepsCmd{})
-	reg.Register(helpCmd)
-
-	helpCmd.SetRegistry(reg)
+	reg := newRegistry()
 
 	// Build router.
 	r := router.New(reg)
@@ -115,4 +83,41 @@ func main() {
 	if err := r.Run(ctx); err != nil {
 		log.Fatalf("router: %v", err)
 	}
+}
+
+// newRegistry returns every command that a chat message can start.
+func newRegistry() *command.Registry {
+	reg := command.NewRegistry()
+
+	helpCmd := &command.HelpCmd{}
+
+	reg.Register(&command.StatusCmd{})
+	reg.Register(&command.RestartCmd{})
+	reg.Register(&command.StartCmd{})
+	reg.Register(&command.StopCmd{})
+	reg.Register(&command.LogsCmd{})
+	reg.Register(&command.HealthCmd{})
+	reg.Register(&command.FreezeCmd{})
+	reg.Register(&command.UnfreezeCmd{})
+	reg.Register(&command.PingCmd{})
+	reg.Register(&command.UptimeCmd{})
+	reg.Register(&command.SSLCmd{})
+	reg.Register(&command.WAFCmd{})
+	reg.Register(&command.AlertsCmd{})
+	reg.Register(&command.CleanupCmd{})
+	reg.Register(&command.DigestCmd{})
+	reg.Register(&command.ClaudeCmd{})
+	reg.Register(&command.SecretsCmd{})
+	reg.Register(&command.GitCmd{})
+	reg.Register(&command.NginxCmd{})
+	reg.Register(&command.SysCmd{})
+	reg.Register(&command.ApproveCmd{})
+	reg.Register(&command.RejectCmd{})
+	reg.Register(&command.GuardCmd{})
+	reg.Register(&command.DepsCmd{})
+	reg.Register(helpCmd)
+
+	helpCmd.SetRegistry(reg)
+
+	return reg
 }

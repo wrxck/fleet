@@ -42,7 +42,7 @@ func NewTelegram(botToken string, allowedChatIDs, allowedSenderIDs, alertChatIDs
 // telegram models by making the chat id equal the sender's user id. group and
 // channel ids are negative and never equal a sender id, so every member of an
 // allowlisted group is rejected until the operator configures allowedSenderIds.
-// this prevents "any member of an allowlisted group gets root via /sh".
+// this prevents "any member of an allowlisted group controls the host".
 func (a *TelegramAdapter) IsAuthorizedSender(senderID, chatID string) bool {
 	if len(a.allowedSenderIDs) > 0 {
 		n, err := strconv.ParseInt(senderID, 10, 64)
