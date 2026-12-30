@@ -92,7 +92,7 @@ func TestValidateWhitelistIP_TrimsWhitespace(t *testing.T) {
 
 // withTempConfig writes a minimal WAF config to a temp dir, points
 // ConfigPath at it, and returns the path. The original ConfigPath is
-// restored at test cleanup.
+// restored at test cleanup. The reload does nothing while the test runs.
 func withTempConfig(t *testing.T, initialIPs []string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -110,7 +110,12 @@ func withTempConfig(t *testing.T, initialIPs []string) string {
 
 	original := ConfigPath
 	ConfigPath = path
-	t.Cleanup(func() { ConfigPath = original })
+	originalReload := reloadService
+	reloadService = func() error { return nil }
+	t.Cleanup(func() {
+		ConfigPath = original
+		reloadService = originalReload
+	})
 	return path
 }
 
@@ -174,10 +179,15 @@ func TestSetRateLimit_RejectsAbsurdlyLarge(t *testing.T) {
 func TestAddWhitelistIP_AcceptsValidSingleIP(t *testing.T) {
 	withTempConfig(t, nil)
 
-	// AddWhitelistIP will fail at the systemctl reload step (truewaf is not
-	// installed in the test env), but the validation and config-write
-	// happen before reload. We assert the whitelist now contains the entry.
-	_ = AddWhitelistIP("1.2.3.4")
+	reloads := 0
+	reloadService = func() error { reloads++; return nil }
+
+	if err := AddWhitelistIP("1.2.3.4"); err != nil {
+		t.Fatalf("AddWhitelistIP(1.2.3.4) = %v, want nil", err)
+	}
+	if reloads != 1 {
+		t.Errorf("reloads = %d, want 1", reloads)
+	}
 
 	got := readWhitelist(t)
 	if len(got) != 1 || got[0] != "1.2.3.4" {
